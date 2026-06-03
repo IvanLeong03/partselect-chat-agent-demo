@@ -1,7 +1,7 @@
 import express from 'express'
 import cors from 'cors'
 import dotenv from 'dotenv'
-import { Anthropic } from '@anthropic-ai/sdk'
+import Anthropic from '@anthropic-ai/sdk'
 import { readFileSync } from 'fs'
 
 dotenv.config()
@@ -102,7 +102,7 @@ function executeTool(name, input) {
         )
 
         return compatible.length > 0
-        ? JSON.stringify(compatible.map(p => ({ name: p.name, partSelectNumber: p.partSelectNumber, price: p.price, inStock: p.inStock })))
+        ? JSON.stringify(compatible.map(p => ({ name: p.name, partSelectNumber: p.partSelectNumber, price: p.price, inStock: p.inStock, url: p.url })))
         : `No compatible parts found for model ${model_number}`
     }
 
@@ -118,7 +118,7 @@ function executeTool(name, input) {
         })
 
         return matches.length > 0
-        ? JSON.stringify(matches.map(p => ({ name: p.name, partSelectNumber: p.partSelectNumber, price: p.price, inStock: p.inStock, symptoms: p.symptoms })))
+        ? JSON.stringify(matches.map(p => ({ name: p.name, partSelectNumber: p.partSelectNumber, price: p.price, inStock: p.inStock, symptoms: p.symptoms, url: p.url })))
         : `No parts found matching symptom: ${symptom}`
     }
 
@@ -158,37 +158,58 @@ app.post('/chat', async (req, res) => {
             messages
         })
 
+        const referencedParts = []
+
         // agentic loop - keep running until no more tool calls
         while (response.stop_reason === 'tool_use') {
-        const toolUseBlocks = response.content.filter(b => b.type === 'tool_use')
-        
-        const toolResults = toolUseBlocks.map(toolUse => ({
-            type: 'tool_result',
-            tool_use_id: toolUse.id,
-            content: executeTool(toolUse.name, toolUse.input)
-        }))
+            const toolUseBlocks = response.content.filter(b => b.type === 'tool_use')
+            
+            // execute the tools locally and wrap results in tool_result blocks
+            const toolResults = toolUseBlocks.map(toolUse => {
+                const result = executeTool(toolUse.name, toolUse.input) 
 
-        // append assistant response and tool results to messages
-        messages.push({ role: 'assistant', content: response.content })
-        messages.push({ role: 'user', content: toolResults })
+                //capture part for rendering PartCard
+                try {
+                    const parsed = JSON.parse(result)
+                    if (Array.isArray(parsed)) referencedParts.push(...parsed)
+                    else if (parsed.partSelectNumber) referencedParts.push(parsed)
+                } catch {}
 
-        // call again with tool results
-        response = await client.messages.create({
-            model: 'claude-sonnet-4-5',
-            max_tokens: 1024,
-            system: SYSTEM_PROMPT,
-            tools,
-            messages
-        })
+                return {
+                    type: 'tool_result',
+                    tool_use_id: toolUse.id,
+                    content: result
+                }
+            })
+
+            // append assistant response and tool results to messages
+            messages.push({ role: 'assistant', content: response.content })
+            messages.push({ role: 'user', content: toolResults })
+
+            // call again with tool results
+            response = await client.messages.create({
+                model: 'claude-sonnet-4-5',
+                max_tokens: 1024,
+                system: SYSTEM_PROMPT,
+                tools,
+                messages
+            })
         }
 
         const text = response.content.find(b => b.type === 'text')?.text
-        res.json({ message: text })
+
+        const seen = new Set()
+        const uniqueParts = referencedParts.filter(p => {
+            if (seen.has(p.partSelectNumber)) return false
+            seen.add(p.partSelectNumber)
+            return true
+        })
+        res.json({ message: text, parts: uniqueParts })
 
     } catch (err) {
         console.error(err)
         res.status(500).json({ error: err.message })
     }
-    })
+})
 
 app.listen(3001, () => console.log('Backend running on port 3001'))

@@ -103,7 +103,7 @@ function App() {
                         >
                         <ReactMarkdown>{msg.content}</ReactMarkdown>
                         {msg.parts && msg.parts.length > 0 && (
-                            <div className="flex flex-col gap-2 my-2">
+                            <div className="flex flex-col gap-4 my-2">
                                 {msg.parts.map(part => (
                                     <PartCard key={part.partSelectNumber} part={part}/>
                                 ))}
